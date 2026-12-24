@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 TOOL_NAME = "sbom-triage"
 PROJECT_URL = "https://github.com/imncls/sbom-triage"
 # Version of the JSON report format. Increase it on any incompatible change.
@@ -525,7 +525,7 @@ class HttpClient:
     def _backoff(self, attempt: int, retry_after: str | None, reason: str, url: str) -> None:
         delay = min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * 2 ** (attempt - 1))
         delay += random.uniform(0, BACKOFF_BASE_SECONDS)
-        if retry_after and retry_after.strip().isdigit():
+        if retry_after and retry_after.strip().isdecimal():
             delay = max(delay, min(float(retry_after.strip()), BACKOFF_MAX_SECONDS))
         logger.info("%s from %s, retrying in %.1f s", reason, _host(url), delay)
         self._sleep(delay)
@@ -1161,11 +1161,18 @@ def fixed_versions(data: dict[str, Any], package: PackageRef) -> list[str]:
     return versions
 
 
+# int() rejects numbers with thousands of digits, and no real version is this long.
+MAX_VERSION_LENGTH = 256
 _NUMERIC_VERSION_RE = re.compile(r"^(?:(\d+):)?v?(\d+(?:\.\d+)*)")
 
 
 def numeric_version(version: str) -> tuple[int, tuple[int, ...]] | None:
-    """Epoch and leading numeric part: "1:2.3.0-rc1" -> (1, (2, 3)). None if not starting with a digit."""
+    """Epoch and leading numeric part: "1:2.3.0-rc1" -> (1, (2, 3)).
+
+    None if it does not start with a digit or is too long.
+    """
+    if len(version) > MAX_VERSION_LENGTH:
+        return None
     match = _NUMERIC_VERSION_RE.match(version.strip())
     if not match:
         return None
@@ -1179,8 +1186,8 @@ def upgrade_target(installed: str, fixed: list[str]) -> list[str]:
     """Lowest fixed version that is not older than the installed one.
 
     Older fixes belong to other branches (e.g. 2.12.2 for log4j 2.14.1). Only the
-    numeric part is compared, which works for any ecosystem; if any version does
-    not start with a digit, all of them are returned.
+    numeric part is compared, which works for any ecosystem; if any version has no
+    usable numeric part, all of them are returned.
     """
     current = numeric_version(installed)
     keyed = [(numeric_version(version), version) for version in fixed]

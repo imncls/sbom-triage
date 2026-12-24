@@ -34,8 +34,8 @@ Warnings (components without a purl or version, skipped files, retries) go to st
 **FIXED IN** shows the lowest fixed version that is not older than the installed
 one: for log4j 2.14.1 it shows `2.15.0`, not the fixes for other branches (`2.3.1`,
 `2.12.2`). Only the numeric part of the version is compared; if any version does
-not start with a digit, all of them are shown. In JSON, `fixed_versions` has all of
-them and `upgrade_to` the chosen one.
+not start with a digit or is longer than 256 characters, all of them are shown. In
+JSON, `fixed_versions` has all of them and `upgrade_to` the chosen one.
 
 ### Examples
 
