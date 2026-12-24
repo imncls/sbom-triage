@@ -78,7 +78,7 @@ Python.
 - Treat every input as untrusted: SBOMs, any file in an input directory, the cache,
   and every API response. Validate IDs before using them, strip control and
   invisible characters (`clean`) before printing external text, never use an ID as a
-  file name, and only follow redirects to HTTPS.
+  file name, and only follow redirects within the same host and over HTTPS.
 - The tool only generates results. It does not store them or compare runs.
 - If a data source fails, fail with a clear message; never fall back to stored data.
   In directory mode, a file that is or may be a CycloneDX or SPDX SBOM but cannot be
