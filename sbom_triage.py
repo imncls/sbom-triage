@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import http.client
 import itertools
 import json
 import logging
@@ -32,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 TOOL_NAME = "sbom-triage"
 PROJECT_URL = "https://github.com/imncls/sbom-triage"
 # Version of the JSON report format. Increase it on any incompatible change.
@@ -443,11 +444,11 @@ Opener = Callable[[urllib.request.Request, float], Any]
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follows redirects only to HTTPS URLs, so a redirect cannot downgrade the connection."""
+    """Follows redirects only within the same host and over HTTPS, so package names go nowhere else."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).scheme != "https":
-            raise ApiError(f"{_host(req.full_url)} redirected to a non-HTTPS URL")
+        if urllib.parse.urlsplit(newurl).scheme != "https" or _host(newurl) != _host(req.full_url):
+            raise ApiError(f"{_host(req.full_url)} redirected to another host or to a non-HTTPS URL")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -506,11 +507,13 @@ class HttpClient:
                     self._backoff(attempt, retry_after, f"HTTP {error.code}", url)
                     continue
                 raise ApiError(f"{_host(url)} returned HTTP {error.code}") from error
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            except (http.client.HTTPException, OSError) as error:
                 if attempt < self._max_attempts:
                     self._backoff(attempt, None, "network error", url)
                     continue
                 raise ApiError(f"could not connect to {_host(url)}") from error
+            except ValueError as error:  # urllib cannot parse the URL of a redirect
+                raise ApiError(f"invalid response from {_host(url)}") from error
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ApiError(f"response from {_host(url)} is too large")
             try:
@@ -533,7 +536,7 @@ def write_json_atomic(path: Path, data: Any) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2)
+            json.dump(data, handle, indent=2)
         os.replace(tmp_name, path)
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
@@ -1649,13 +1652,18 @@ def print_reports(reports: list[Report], inputs: Inputs, directory_mode: bool) -
 def output_file_name(source: str, used: set[str]) -> str:
     """<name>.triage.json, without the trailing .json of the SBOM name.
 
-    If two SBOMs would get the same name (e.g. "app" and "app.json"), the full name is kept.
+    If two SBOMs would get the same name (e.g. "app" and "app.json"), the full name is kept,
+    with a number if it is still taken. Case is ignored, as Windows and macOS do.
     """
     base = source[: -len(".json")] if source.lower().endswith(".json") else source
     name = f"{base}{OUTPUT_SUFFIX}"
-    if name in used:
+    if name.casefold() in used:
         name = f"{source}{OUTPUT_SUFFIX}"
-    used.add(name)
+    number = 2
+    while name.casefold() in used:
+        name = f"{source}.{number}{OUTPUT_SUFFIX}"
+        number += 1
+    used.add(name.casefold())
     return name
 
 
@@ -1733,7 +1741,7 @@ def run(args: argparse.Namespace, client: HttpClient | None = None) -> int:
     if args.output_dir:
         write_reports(args.output_dir, reports, generated_at)
     if args.json == "-":
-        json.dump(reports[0].to_dict(generated_at), sys.stdout, ensure_ascii=False, indent=2)
+        json.dump(reports[0].to_dict(generated_at), sys.stdout, indent=2)
         sys.stdout.write("\n")
     else:
         if args.json:

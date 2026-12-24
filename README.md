@@ -125,8 +125,10 @@ All SBOMs are looked up together: each package is queried once even if it appear
 in several SBOMs.
 
 `--output-dir DIR` writes one `<name>.triage.json` per SBOM (e.g. `app.cdx.json` →
-`app.cdx.triage.json`). It works with a single SBOM too, and must be different from
-`--input-dir`. `--json` is only for a single SBOM.
+`app.cdx.triage.json`). If two SBOMs would get the same report name (ignoring case),
+the later one keeps its full file name, with a number if that is taken too. It works
+with a single SBOM too, and must be different from `--input-dir`. `--json` is only for
+a single SBOM.
 
 ### Exit codes
 
@@ -286,11 +288,11 @@ when analyzing many SBOMs.
 
 All requests carry a User-Agent that identifies the tool and links to this
 repository, and are retried with exponential backoff (honoring `Retry-After`) on
-HTTP 429, 5xx, and network errors. Redirects are only followed to HTTPS URLs. If a
-source still fails after the retries, the script exits with code 1 instead of
-returning incomplete results. The one exception is an OSV record that no longer
-exists when its details are requested (HTTP 404, e.g. withdrawn in the meantime): it
-is left out with a warning, since there is nothing to report.
+HTTP 429, 5xx, and network errors. Redirects are only followed within the same host
+and over HTTPS. If a source still fails after the retries, the script exits with
+code 1 instead of returning incomplete results. The one exception is an OSV record
+that no longer exists when its details are requested (HTTP 404, e.g. withdrawn in the
+meantime): it is left out with a warning, since there is nothing to report.
 
 ## Data sources and terms
 

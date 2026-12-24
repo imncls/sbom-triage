@@ -39,7 +39,7 @@ The tool only generates results. It does not store them or compare runs; that be
   - Strip control and invisible characters (`clean`: Unicode categories Cc, Cf, Zl, Zp, which include bidirectional overrides) from any external string before printing it, so data cannot inject terminal escape sequences or disguise output. Never put such characters literally in source files; use escape sequences.
   - Identify SBOMs by content (`read_sbom`), never by file name. Sniff the first bytes before loading a file. There is deliberately no size limit for SBOMs: a file that does not fit in memory is reported, never a crash. HTTP responses keep their size limit. Avoid unbounded recursion over nested components.
   - In directory mode, read only regular files directly inside the input directory; do not follow symlinks or descend into subdirectories.
-- Only call the fixed HTTPS endpoints defined as constants, and only follow redirects to HTTPS (`_HttpsOnlyRedirectHandler`). Do not add new network destinations without being asked.
+- Only call the fixed HTTPS endpoints defined as constants, and only follow redirects within the same host and over HTTPS (`_HttpsOnlyRedirectHandler`). Do not add new network destinations without being asked.
 - Never hardcode secrets, tokens, or credentials. The current APIs need none; if one is ever added, read it from the environment and never log it.
 - Do not use `eval`, `exec`, `pickle`, or `shell=True`.
 - Write files (cache, JSON reports) atomically, only inside the paths the user chose or the cache directory. Output file names are derived from input file names, never from SBOM content.

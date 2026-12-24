@@ -1,6 +1,8 @@
 import argparse
+import http.client
 import io
 import json
+import ssl
 import tempfile
 import unittest
 import unittest.mock
@@ -321,6 +323,13 @@ class ReadSbomTests(unittest.TestCase):
         # "app.json" would also become "app.triage.json", so the full name is kept.
         self.assertEqual(st.output_file_name("app.json", used), "app.json.triage.json")
 
+    def test_output_file_names_differ_in_more_than_case(self):
+        # On Windows and macOS, names that differ only in case are the same file.
+        used: set[str] = set()
+        names = [st.output_file_name(source, used) for source in ("App.json", "app", "APP", "app.JSON")]
+        self.assertEqual(names[0], "App.triage.json")
+        self.assertEqual(len({name.casefold() for name in names}), len(names), names)
+
 
 class CvssTests(unittest.TestCase):
     def test_cvss3_scores(self):
@@ -582,13 +591,39 @@ class HttpClientTests(unittest.TestCase):
         with self.assertRaises(st.NotFoundError):
             st.HttpClient(opener=opener, sleep=lambda _: None).get_json("https://example.test/x")
 
-    def test_redirects_only_to_https(self):
+    def test_redirects_only_to_the_same_host_over_https(self):
         handler = st._HttpsOnlyRedirectHandler()
         request = urllib.request.Request("https://api.osv.dev/v1/vulns/X")
+        for url in (
+            "http://api.osv.dev/v1/vulns/X",
+            "https://osv.dev/v1/vulns/X",
+            "https://api.osv.dev.example.test/v1/vulns/X",
+            "https://api.osv.dev@example.test/v1/vulns/X",
+        ):
+            with self.subTest(url=url), self.assertRaises(st.ApiError):
+                handler.redirect_request(request, None, 302, "Found", {}, url)
+        redirected = handler.redirect_request(request, None, 302, "Found", {}, "https://api.osv.dev/v2/vulns/X")
+        self.assertEqual(redirected.full_url, "https://api.osv.dev/v2/vulns/X")
+
+    def test_malformed_redirect_is_an_error(self):
+        def opener(request, timeout):
+            headers = {"location": "https://[bad/"}
+            return st._HttpsOnlyRedirectHandler().http_error_302(request, None, 302, "Found", headers)
+
         with self.assertRaises(st.ApiError):
-            handler.redirect_request(request, None, 302, "Found", {}, "http://api.osv.dev/v1/vulns/X")
-        redirected = handler.redirect_request(request, None, 302, "Found", {}, "https://osv.dev/v1/vulns/X")
-        self.assertEqual(redirected.full_url, "https://osv.dev/v1/vulns/X")
+            st.HttpClient(opener=opener, sleep=lambda _: None).get_json("https://example.test/x")
+
+    def test_errors_while_reading_the_body_are_retried(self):
+        for error in (http.client.IncompleteRead(b"{"), ssl.SSLError("bad record")):
+            with self.subTest(error=type(error).__name__):
+                broken = unittest.mock.MagicMock()
+                broken.__enter__.return_value.read.side_effect = error
+                opener = unittest.mock.Mock(side_effect=[broken, FakeResponse(b'{"ok": true}'), broken, broken])
+                client = st.HttpClient(opener=opener, sleep=lambda _: None, max_attempts=2)
+                with self.assertLogs("sbom_triage", "INFO"):
+                    self.assertEqual(client.get_json("https://example.test/x"), {"ok": True})
+                    with self.assertRaises(st.ApiError):
+                        client.get_json("https://example.test/x")
 
     def test_gives_up_after_max_attempts(self):
         calls = []
@@ -827,6 +862,17 @@ class EndToEndTests(unittest.TestCase):
 
         no_threshold = st.parse_args([str(self.dir / "bom.json"), "--cache-dir", str(self.dir / "cache")])
         self.assertEqual(self.run_quietly(no_threshold, log4j_client())[0], 0)
+
+    def test_json_escapes_surrogates_and_invisible_characters(self):
+        purl = "pkg:generic/a\ud800\u202e\x9b@1"
+        (self.dir / "bom.json").write_text(json.dumps(cyclonedx({"name": "a", "purl": purl})), encoding="utf-8")
+        out = self.dir / "out.json"
+        common = [str(self.dir / "bom.json"), "--cache-dir", str(self.dir / "cache"), "--json"]
+        self.run_quietly(st.parse_args([*common, str(out)]), log4j_client())
+        _, stdout = self.run_quietly(st.parse_args([*common, "-"]), log4j_client())
+        for text in (out.read_text(encoding="utf-8"), stdout):
+            self.assertTrue(text.isascii())
+            self.assertEqual(json.loads(text)["coverage"]["uncovered_purls"], [purl])
 
     def test_invalid_single_sbom_is_an_error(self):
         (self.dir / "other.json").write_text(json.dumps({"name": "not an sbom"}), encoding="utf-8")
