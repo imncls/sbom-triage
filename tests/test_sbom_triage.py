@@ -449,6 +449,12 @@ class OsvDataTests(unittest.TestCase):
         self.assertEqual(st.upgrade_target("3.0", ["1.0", "2.0"]), ["1.0", "2.0"])
         self.assertEqual(st.upgrade_target("1.0", []), [])
 
+    def test_upgrade_target_with_huge_version_numbers(self):
+        huge = "1" * 5000
+        for installed, fixed in ((huge, ["2.0", "3.0"]), (f"{huge}:1.0", ["2.0"]), ("1.0", ["2.0", f"3.{huge}"])):
+            with self.subTest(installed=installed[:10], fixed=fixed[-1][:10]):
+                self.assertEqual(st.upgrade_target(installed, fixed), fixed)
+
     def test_fixed_versions_fall_back_to_all_affected(self):
         pkg = package("pkg:maven/unrelated/name@1.0")
         self.assertEqual(st.fixed_versions(self.DATA, pkg), ["2.15.0", "9.9"])
@@ -571,6 +577,22 @@ class HttpClientTests(unittest.TestCase):
         self.assertEqual(calls[0].get_header("User-agent"), st.USER_AGENT)
         self.assertEqual(st.USER_AGENT, f"sbom-triage/{st.__version__} (+https://github.com/imncls/sbom-triage)")
         self.assertEqual(calls[0].get_method(), "POST")
+
+    def test_invalid_retry_after_is_ignored(self):
+        def opener(request, timeout):
+            calls.append(request)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(request.full_url, 503, "Unavailable", {"Retry-After": value}, None)
+            return FakeResponse(b'{"ok": true}')
+
+        for value in ("\xb2", "-1", "soon"):
+            with self.subTest(value=value):
+                calls, sleeps = [], []
+                client = st.HttpClient(opener=opener, sleep=sleeps.append)
+                with self.assertLogs("sbom_triage", "INFO"):
+                    self.assertEqual(client.get_json("https://example.test/x"), {"ok": True})
+                self.assertEqual(len(calls), 2)
+                self.assertLessEqual(sleeps[0], 2 * st.BACKOFF_BASE_SECONDS)
 
     def test_does_not_retry_4xx(self):
         calls = []
@@ -788,15 +810,13 @@ LOG4J_DETAIL = {
 }
 
 
-def log4j_client() -> FakeClient:
-    """OSV reports Log4Shell for log4j-core 2.14.1 and nothing for any other package."""
+def log4j_client(purl: str = LOG4J_PURL, detail: dict = LOG4J_DETAIL) -> FakeClient:
+    """OSV reports Log4Shell for one purl (log4j-core 2.14.1) and nothing for any other package."""
 
     def querybatch(url, payload):
         return {
             "results": [
-                {"vulns": [{"id": "GHSA-jfh8-c2jp-5v3q", "modified": "m"}]}
-                if q["package"]["purl"] == LOG4J_PURL
-                else {}
+                {"vulns": [{"id": "GHSA-jfh8-c2jp-5v3q", "modified": "m"}]} if q["package"]["purl"] == purl else {}
                 for q in payload["queries"]
             ]
         }
@@ -804,7 +824,7 @@ def log4j_client() -> FakeClient:
     return FakeClient(
         {
             st.OSV_QUERYBATCH_URL: querybatch,
-            "https://api.osv.dev/v1/vulns/": lambda url, payload: LOG4J_DETAIL,
+            "https://api.osv.dev/v1/vulns/": lambda url, payload: detail,
             st.KEV_URL: lambda url, payload: KevEpssTests.KEV,
             st.EPSS_URL: lambda url, payload: {
                 "data": [{"cve": "CVE-2021-44228", "epss": "0.97", "percentile": "0.999"}]
@@ -862,6 +882,24 @@ class EndToEndTests(unittest.TestCase):
 
         no_threshold = st.parse_args([str(self.dir / "bom.json"), "--cache-dir", str(self.dir / "cache")])
         self.assertEqual(self.run_quietly(no_threshold, log4j_client())[0], 0)
+
+    def test_huge_version_numbers_keep_the_finding(self):
+        huge = "1" * 5000
+        huge_fix = json.loads(json.dumps(LOG4J_DETAIL).replace("2.15.0", huge))
+        cases = {
+            "installed": (LOG4J_PURL.replace("2.14.1", huge), LOG4J_DETAIL, "2.15.0"),
+            "fixed": (LOG4J_PURL, huge_fix, huge),
+        }
+        for name, (purl, detail, fixed) in cases.items():
+            with self.subTest(name):
+                bom, out = self.dir / f"{name}.json", self.dir / f"{name}.out.json"
+                bom.write_text(json.dumps(cyclonedx({"name": "log4j", "purl": purl})), encoding="utf-8")
+                args = st.parse_args([str(bom), "--json", str(out), "--cache-dir", str(self.dir / name)])
+                code, output = self.run_quietly(args, log4j_client(purl, detail))
+                self.assertEqual(code, 0)
+                self.assertIn("CRITICAL", output)
+                [finding] = json.loads(out.read_text(encoding="utf-8"))["findings"]
+                self.assertEqual(finding["upgrade_to"], [fixed])
 
     def test_json_escapes_surrogates_and_invisible_characters(self):
         purl = "pkg:generic/a\ud800\u202e\x9b@1"
